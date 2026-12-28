@@ -3,9 +3,9 @@ export const BOARD_HEIGHT = 16;
 export const MAX_TEXT_LENGTH = 98;
 export const SCROLL_STEP_MS = 25;
 
-// Aapke STM32 rule ke mutabiq: LEFT TO RIGHT (x = -textWidth se x > 128).
-// Agar asli board RIGHT TO LEFT chale to isay -1 kar dein.
-export const SCROLL_DIRECTION = 1;
+// RIGHT TO LEFT scroll (x = 128 se x < -textWidth) taake aasani se parha ja sake.
+// Agar kabhi LEFT TO RIGHT karna ho to isay 1 kar dein.
+export const SCROLL_DIRECTION = -1;
 
 /**
  * Sirf printable English ASCII (32..126) allow karta hai aur max 98 chars tak trim karta hai.
