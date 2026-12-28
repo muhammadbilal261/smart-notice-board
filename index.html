@@ -2,94 +2,121 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0d0f14" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Notice Board</title>
-  <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/styles.css?v=3" />
 </head>
 <body>
-  <div class="app">
+  <main class="app">
     <header class="topbar">
-      <div class="brand">
+      <div>
         <h1>Smart Notice Board</h1>
-        <span id="statusBadge" class="status-badge">Simulator Mode</span>
+        <p id="modeSubtitle" class="subtitle">Simulator Mode (Disconnected)</p>
       </div>
-      <button id="connectBtn" class="btn btn-connect" type="button">
-        Connect
-      </button>
+      <button id="connectBtn" type="button" class="btn btn-connect">Connect</button>
     </header>
 
     <div id="noticeBanner" class="notice-banner hidden" role="status"></div>
 
-    <section class="panel simulator-panel" aria-label="LED Board Simulator">
-      <div class="panel-header">
-        <span>128×16 LED Preview</span>
-        <span id="simState" class="pill pill-idle">Ready</span>
+    <section class="card">
+      <div class="card-head">
+        <h2>128×16 LED Preview</h2>
+        <span id="simState" class="pill pill-idle">Idle</span>
       </div>
 
-      <div class="led-bezel">
-        <canvas id="ledCanvas" aria-label="128 by 16 red LED dot matrix simulator"></canvas>
+      <div class="led-frame">
+        <canvas id="ledCanvas"></canvas>
       </div>
 
-      <div class="sim-meta">
+      <div class="meta-grid">
         <div class="meta-item">
           <span class="meta-label">Mode</span>
-          <strong id="metaMode">Empty</strong>
+          <span id="metaMode" class="meta-value">-</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Text Width</span>
-          <strong id="metaWidth">0 px</strong>
+          <span id="metaWidth" class="meta-value">0 px</span>
         </div>
         <div class="meta-item">
           <span class="meta-label">Min Scroll Time</span>
-          <strong id="metaScrollTime">Steady</strong>
+          <span id="metaScrollTime" class="meta-value">-</span>
         </div>
       </div>
 
       <div class="frame-box">
         <span class="meta-label">STM32 Frame</span>
-        <code id="framePreview">L:\n</code>
+        <code id="framePreview" class="frame-code">L:HELLO\n</code>
       </div>
     </section>
 
-    <main id="boxesContainer" class="boxes-container">
-      <section class="panel notice-box" data-box-id="1">
-        <div class="panel-header">
-          <span>Text Box 1</span>
-          <span id="charCounter" class="char-counter">0 / 98</span>
+    <section class="card">
+      <div class="card-head">
+        <label for="textInput" class="input-label">Text Box 1</label>
+        <span id="charCounter" class="char-counter">0 / 98</span>
+      </div>
+
+      <textarea
+        id="textInput"
+        rows="3"
+        placeholder="Apna notice yahan likhein..."
+        spellcheck="false"
+      >HELLO</textarea>
+
+      <p class="helper-text">
+        Sirf English ASCII characters (max 98). Chhotay letters board par CAPITAL mein nazar aayenge.
+      </p>
+
+      <div id="sanitizeWarn" class="warn-box hidden" role="alert"></div>
+
+      <div id="liveEstimate" class="estimate-box">Preview: -</div>
+
+      <div class="btn-row">
+        <button id="runBtn" type="button" class="btn btn-run">Run</button>
+        <button id="stopBtn" type="button" class="btn btn-stop">Stop (Clear)</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Bluetooth (BLE)</h2>
+        <span id="bleState" class="pill pill-idle">Disconnected</span>
+      </div>
+
+      <p id="bleDeviceInfo" class="ble-info">
+        Koi device connected nahi. Upar <strong>Connect</strong> dabaa kar BLE HC-05 V3.0 select karein.
+      </p>
+
+      <details class="uuid-details">
+        <summary>Optional: Custom Service UUID</summary>
+        <div class="uuid-body">
+          <label for="customServiceInput" class="meta-label">
+            Blank chhor dein (auto-detect FFE0 / FFF0 / Nordic UART) ya apni UUID likhein:
+          </label>
+          <input
+            id="customServiceInput"
+            type="text"
+            placeholder="Example: FFE0"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
         </div>
+      </details>
 
-        <textarea
-          id="textInput"
-          class="text-input"
-          rows="2"
-          placeholder="e.g. HELLO or LAB CLOSED TODAY AT 5PM"
-          autocomplete="off"
-          autocapitalize="characters"
-          spellcheck="false"
-        >HELLO</textarea>
-
-        <div id="sanitizeWarn" class="sanitize-warn hidden"></div>
-        <p class="hint">
-          Sirf English ASCII characters (max 98). Chhotay letters board par CAPITAL mein nazar aayenge.
-        </p>
-
-        <div class="info-line">
-          <span id="liveEstimate">Preview: Scale 2 (Big, Steady) • 58 px</span>
-        </div>
-
-        <div class="actions">
-          <button id="runBtn" class="btn btn-primary" type="button">Run</button>
-          <button id="stopBtn" class="btn btn-secondary" type="button">Stop (Clear)</button>
-        </div>
-      </section>
-    </main>
+      <div class="log-head">
+        <span class="meta-label">BLE Log (TX / RX)</span>
+        <button id="clearLogBtn" type="button" class="btn-mini">Clear</button>
+      </div>
+      <div id="bleLog" class="ble-log" aria-live="polite">
+        <div class="log-line log-info">Ready. Connect dabane se pehle phone ka Bluetooth &amp; Location ON rakhein.</div>
+      </div>
+    </section>
 
     <footer class="footer">
-      Step 1 of 5 • LED Simulator (Bluetooth bina hardware ke test karein)
+      Step 2 of 5 • Live Bluetooth (BLE Auto-Detect + 20-byte Chunks)
     </footer>
-  </div>
+  </main>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=3"></script>
 </body>
 </html>
