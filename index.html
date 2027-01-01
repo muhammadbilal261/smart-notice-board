@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Notice Board</title>
-  <link rel="stylesheet" href="./css/styles.css?v=3" />
+  <link rel="stylesheet" href="./css/styles.css?v=4" />
 </head>
 <body>
   <main class="app">
@@ -44,34 +44,81 @@
       </div>
 
       <div class="frame-box">
-        <span class="meta-label">STM32 Frame</span>
-        <code id="framePreview" class="frame-code">L:HELLO\n</code>
+        <span class="meta-label">STM32 Frames</span>
+        <code id="framePreview" class="frame-code">M:R,0,0\n → L:HELLO\n</code>
       </div>
     </section>
 
     <section class="card">
       <div class="card-head">
-        <label for="textInput" class="input-label">Text Box 1</label>
-        <span id="charCounter" class="char-counter">0 / 98</span>
+        <h2>Display Options</h2>
+        <span class="meta-label">Scroll &amp; Blink</span>
       </div>
 
-      <textarea
-        id="textInput"
-        rows="3"
-        placeholder="Apna notice yahan likhein..."
-        spellcheck="false"
-      >HELLO</textarea>
+      <div class="opt-group">
+        <span class="opt-label">Scroll Direction</span>
+        <div class="seg-row">
+          <button
+            id="dirRtlBtn"
+            type="button"
+            class="seg-btn active"
+            data-dir="R"
+            aria-pressed="true"
+          >
+            ← Right to Left
+          </button>
+          <button
+            id="dirLtrBtn"
+            type="button"
+            class="seg-btn"
+            data-dir="L"
+            aria-pressed="false"
+          >
+            Left to Right →
+          </button>
+        </div>
+      </div>
+
+      <div class="toggle-grid">
+        <label class="toggle-card" for="blinkToggle">
+          <input id="blinkToggle" type="checkbox" />
+          <div class="toggle-text">
+            <strong>Blink (1s / 1s)</strong>
+            <span>1 second ON, 1 second OFF</span>
+          </div>
+        </label>
+
+        <label class="toggle-card" for="forceScrollToggle">
+          <input id="forceScrollToggle" type="checkbox" />
+          <div class="toggle-text">
+            <strong>Force Scroll</strong>
+            <span>Chhota text bhi scroll kare</span>
+          </div>
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div class="title-with-badge">
+          <h2>Saved Notices</h2>
+          <span id="boxCount" class="pill pill-idle">1 box</span>
+        </div>
+        <button id="addBoxBtn" type="button" class="btn-add" title="Add new text box">
+          + Add
+        </button>
+      </div>
+
+      <div id="boxesList" class="boxes-list"></div>
 
       <p class="helper-text">
-        Sirf English ASCII characters (max 98). Chhotay letters board par CAPITAL mein nazar aayenge.
+        Saare boxes phone mein khud save rehte hain. Jis box ko select karke <strong>Run</strong> dabayenge, wohi chalega. (Sirf English ASCII, max 98 chars.)
       </p>
 
-      <div id="sanitizeWarn" class="warn-box hidden" role="alert"></div>
-
-      <div id="liveEstimate" class="estimate-box">Preview: -</div>
+      <div id="selectedSummary" class="estimate-box">Selected: Box 1</div>
 
       <div class="btn-row">
-        <button id="runBtn" type="button" class="btn btn-run">Run</button>
+        <button id="runBtn" type="button" class="btn btn-run">Run Selected</button>
         <button id="stopBtn" type="button" class="btn btn-stop">Stop (Clear)</button>
       </div>
     </section>
@@ -113,10 +160,10 @@
     </section>
 
     <footer class="footer">
-      Step 2 of 5 • Live Bluetooth (BLE Auto-Detect + 20-byte Chunks)
+      Step 3 • Custom Scroll, 1s Blink &amp; Unlimited Saved Notices
     </footer>
   </main>
 
-  <script type="module" src="./js/app.js?v=3"></script>
+  <script type="module" src="./js/app.js?v=4"></script>
 </body>
 </html>
