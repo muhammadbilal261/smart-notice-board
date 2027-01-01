@@ -95,6 +95,74 @@ function createBoxId() {
   return `box_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+async function fetchWithTimeout(url, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal, cache: "no-store" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function weatherCodeLabel(code) {
+  const c = Number(code);
+  if (c === 0) return "CLEAR";
+  if (c === 1) return "MOSTLY CLEAR";
+  if (c === 2) return "PARTLY CLOUDY";
+  if (c === 3) return "CLOUDY";
+  if (c === 45 || c === 48) return "FOG";
+  if (c >= 51 && c <= 57) return "DRIZZLE";
+  if (c >= 61 && c <= 67) return "RAIN";
+  if (c >= 71 && c <= 77) return "SNOW";
+  if (c >= 80 && c <= 82) return "SHOWERS";
+  if (c === 85 || c === 86) return "SNOW SHOWER";
+  if (c >= 95 && c <= 99) return "STORM";
+  return "";
+}
+
+function getByJsonPath(data, rawPath) {
+  const path = String(rawPath ?? "").trim();
+  if (!path) return data;
+
+  const tokens = path
+    .replace(/\[(\d+)\]/g, ".$1")
+    .split(".")
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  let current = data;
+  for (const key of tokens) {
+    if (current === null || current === undefined) return undefined;
+    if (typeof current !== "object") return undefined;
+    current = current[key];
+  }
+  return current;
+}
+
+function formatExtractedValue(val) {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  if (Array.isArray(val)) {
+    return val
+      .slice(0, 6)
+      .map((item) =>
+        typeof item === "object" && item !== null ? JSON.stringify(item) : String(item)
+      )
+      .join(", ");
+  }
+  // Object: short key=value pairs so LED output stays readable
+  const entries = Object.entries(val).slice(0, 6);
+  return entries
+    .map(([k, v]) => {
+      const shown = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+      return `${k}=${shown}`;
+    })
+    .join(" ");
+}
+
 class LedMatrix {
   constructor(canvas) {
     this.canvas = canvas;
@@ -283,10 +351,34 @@ class LedMatrix {
 const STORAGE_UUID_KEY = "snb_custom_service_uuid";
 const STORAGE_BOXES_KEY = "snb_saved_boxes_v1";
 const STORAGE_OPTIONS_KEY = "snb_display_options_v1";
+const STORAGE_API_KEY = "snb_api_config_v1";
 const MAX_LOG_LINES = 80;
+
+const DEFAULT_API_CONFIG = {
+  mode: "weather",
+  city: "Kala Shah Kaku",
+  label: "KSK",
+  incTemp: true,
+  incHum: true,
+  incWind: true,
+  incCond: true,
+  lat: "31.74",
+  lon: "74.25",
+  customUrl: "",
+  jsonPath: "",
+  prefix: "",
+  suffix: "",
+  intervalSec: 0,
+  keepScreenOn: false,
+};
 
 // DOM Elements
 const els = {
+  welcomeView: document.getElementById("welcomeView"),
+  openAppBtn: document.getElementById("openAppBtn"),
+  dashboardView: document.getElementById("dashboardView"),
+  backHomeBtn: document.getElementById("backHomeBtn"),
+
   modeSubtitle: document.getElementById("modeSubtitle"),
   connectBtn: document.getElementById("connectBtn"),
   noticeBanner: document.getElementById("noticeBanner"),
@@ -306,6 +398,30 @@ const els = {
   selectedSummary: document.getElementById("selectedSummary"),
   runBtn: document.getElementById("runBtn"),
   stopBtn: document.getElementById("stopBtn"),
+
+  apiStatus: document.getElementById("apiStatus"),
+  apiModeWeatherBtn: document.getElementById("apiModeWeatherBtn"),
+  apiModeCustomBtn: document.getElementById("apiModeCustomBtn"),
+  apiWeatherPanel: document.getElementById("apiWeatherPanel"),
+  apiCityInput: document.getElementById("apiCityInput"),
+  apiLabelInput: document.getElementById("apiLabelInput"),
+  apiIncTemp: document.getElementById("apiIncTemp"),
+  apiIncHum: document.getElementById("apiIncHum"),
+  apiIncWind: document.getElementById("apiIncWind"),
+  apiIncCond: document.getElementById("apiIncCond"),
+  apiLatInput: document.getElementById("apiLatInput"),
+  apiLonInput: document.getElementById("apiLonInput"),
+  apiCustomPanel: document.getElementById("apiCustomPanel"),
+  apiUrlInput: document.getElementById("apiUrlInput"),
+  apiJsonPathInput: document.getElementById("apiJsonPathInput"),
+  apiPrefixInput: document.getElementById("apiPrefixInput"),
+  apiSuffixInput: document.getElementById("apiSuffixInput"),
+  apiIntervalSelect: document.getElementById("apiIntervalSelect"),
+  apiWakeLockToggle: document.getElementById("apiWakeLockToggle"),
+  apiResultBox: document.getElementById("apiResultBox"),
+  apiFetchBtn: document.getElementById("apiFetchBtn"),
+  apiStopAutoBtn: document.getElementById("apiStopAutoBtn"),
+
   bleState: document.getElementById("bleState"),
   bleDeviceInfo: document.getElementById("bleDeviceInfo"),
   customServiceInput: document.getElementById("customServiceInput"),
@@ -313,7 +429,7 @@ const els = {
   bleLog: document.getElementById("bleLog"),
 };
 
-// App State
+// State Loaders / Savers
 function loadDisplayOptions() {
   try {
     const raw = localStorage.getItem(STORAGE_OPTIONS_KEY);
@@ -338,14 +454,14 @@ function loadSavedBoxesState() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.boxes) && parsed.boxes.length > 0) {
-        const boxes = parsed.boxes.map((b) => ({
+        const loaded = parsed.boxes.map((b) => ({
           id: typeof b?.id === "string" && b.id ? b.id : createBoxId(),
           text: typeof b?.text === "string" ? b.text : "",
         }));
-        const hasSelected = boxes.some((b) => b.id === parsed.selectedId);
+        const hasSelected = loaded.some((b) => b.id === parsed.selectedId);
         return {
-          boxes,
-          selectedId: hasSelected ? parsed.selectedId : boxes[0].id,
+          boxes: loaded,
+          selectedId: hasSelected ? parsed.selectedId : loaded[0].id,
         };
       }
     }
@@ -371,17 +487,78 @@ function saveBoxesState() {
   }
 }
 
+function loadApiConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_API_KEY);
+    if (!raw) return { ...DEFAULT_API_CONFIG };
+    const p = JSON.parse(raw);
+    const allowedIntervals = new Set([0, 30, 60, 300, 600]);
+    const intervalNum = Number(p?.intervalSec);
+    return {
+      mode: p?.mode === "custom" ? "custom" : "weather",
+      city: typeof p?.city === "string" ? p.city : DEFAULT_API_CONFIG.city,
+      label: typeof p?.label === "string" ? p.label : DEFAULT_API_CONFIG.label,
+      incTemp: p?.incTemp !== undefined ? Boolean(p.incTemp) : true,
+      incHum: p?.incHum !== undefined ? Boolean(p.incHum) : true,
+      incWind: p?.incWind !== undefined ? Boolean(p.incWind) : true,
+      incCond: p?.incCond !== undefined ? Boolean(p.incCond) : true,
+      lat: typeof p?.lat === "string" ? p.lat : DEFAULT_API_CONFIG.lat,
+      lon: typeof p?.lon === "string" ? p.lon : DEFAULT_API_CONFIG.lon,
+      customUrl: typeof p?.customUrl === "string" ? p.customUrl : "",
+      jsonPath: typeof p?.jsonPath === "string" ? p.jsonPath : "",
+      prefix: typeof p?.prefix === "string" ? p.prefix : "",
+      suffix: typeof p?.suffix === "string" ? p.suffix : "",
+      intervalSec: allowedIntervals.has(intervalNum) ? intervalNum : 0,
+      keepScreenOn: Boolean(p?.keepScreenOn),
+    };
+  } catch (_) {
+    return { ...DEFAULT_API_CONFIG };
+  }
+}
+
+function saveApiConfig() {
+  try {
+    localStorage.setItem(STORAGE_API_KEY, JSON.stringify(apiConfig));
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+// App State
 let displayOptions = loadDisplayOptions();
 const initialBoxesState = loadSavedBoxesState();
 let boxes = initialBoxesState.boxes;
 let selectedId = initialBoxesState.selectedId;
+let apiConfig = loadApiConfig();
+
 let activeText = "";
 let isCleared = false;
+let apiTimerId = null;
+let apiBusy = false;
+let wakeLockSentinel = null;
+const geocodeCache = new Map();
 
-const boxRefs = new Map(); // id -> DOM refs for fast in-place updates
+const boxRefs = new Map(); // id -> DOM refs
 const sim = new LedMatrix(els.ledCanvas);
 
-// Helpers
+// View Navigation (Welcome <-> Dashboard)
+function openDashboardView() {
+  els.welcomeView.classList.add("hidden");
+  els.dashboardView.classList.remove("hidden");
+  window.scrollTo(0, 0);
+  sim.renderBuffer();
+}
+
+function openWelcomeView() {
+  els.dashboardView.classList.add("hidden");
+  els.welcomeView.classList.remove("hidden");
+  window.scrollTo(0, 0);
+}
+
+els.openAppBtn.addEventListener("click", openDashboardView);
+els.backHomeBtn.addEventListener("click", openWelcomeView);
+
+// General Helpers
 function getSelectedIndex() {
   const idx = boxes.findIndex((b) => b.id === selectedId);
   return idx >= 0 ? idx : 0;
@@ -419,6 +596,17 @@ function appendLog(message, type = "info") {
 function setSimPill(label, isRunning) {
   els.simState.textContent = label;
   els.simState.className = isRunning ? "pill pill-running" : "pill pill-idle";
+}
+
+function setApiPill(label, style = "idle") {
+  const allowed = {
+    idle: "pill pill-idle",
+    running: "pill pill-running",
+    warn: "pill pill-warn",
+    error: "pill pill-error",
+  };
+  els.apiStatus.textContent = label;
+  els.apiStatus.className = allowed[style] || allowed.idle;
 }
 
 function formatScrollTime(metrics) {
@@ -538,7 +726,6 @@ function selectBox(id) {
   selectedId = id;
   saveBoxesState();
 
-  // In-place class/state toggle (mobile keyboard focus bilkul disturb nahi hoga)
   for (const box of boxes) {
     const refs = boxRefs.get(box.id);
     if (!refs) continue;
@@ -563,7 +750,6 @@ function renderBoxesList(focusBoxId = null) {
     const item = document.createElement("div");
     item.className = isSel ? "notice-box-item selected" : "notice-box-item";
 
-    // Header row
     const head = document.createElement("div");
     head.className = "notice-box-head";
 
@@ -612,7 +798,6 @@ function renderBoxesList(focusBoxId = null) {
     head.appendChild(selectLabel);
     head.appendChild(headRight);
 
-    // Textarea
     const textarea = document.createElement("textarea");
     textarea.className = "notice-textarea";
     textarea.rows = 2;
@@ -633,7 +818,6 @@ function renderBoxesList(focusBoxId = null) {
       }
     });
 
-    // Inline warning + meta
     const warn = document.createElement("div");
     warn.className = "notice-warn hidden";
     warn.setAttribute("role", "alert");
@@ -707,7 +891,6 @@ function applyDisplayOptionChange(partial) {
   syncOptionsUI();
   refreshAllBoxStats();
 
-  // Simulator live preview ko foran update karein (agar clear nahi hai)
   if (!isCleared && activeText) {
     const metrics = sim.showText(activeText, displayOptions);
     updateMetricsUI(metrics);
@@ -757,6 +940,375 @@ const ble = new BleManager({
   onLog: appendLog,
 });
 
+// ================= SCREEN WAKE LOCK (Keep Screen On) =================
+async function requestWakeLock() {
+  if (!apiConfig.keepScreenOn) return;
+  if (!("wakeLock" in navigator)) {
+    appendLog("Keep Screen On is browser mein supported nahi hai.", "warn");
+    return;
+  }
+  try {
+    if (wakeLockSentinel) return;
+    wakeLockSentinel = await navigator.wakeLock.request("screen");
+    wakeLockSentinel.addEventListener("release", () => {
+      wakeLockSentinel = null;
+    });
+    appendLog("Screen Wake Lock ON.", "info");
+  } catch (err) {
+    appendLog(`Wake Lock nahi mil saka: ${err?.message || err}`, "warn");
+  }
+}
+
+async function releaseWakeLock() {
+  if (!wakeLockSentinel) return;
+  try {
+    await wakeLockSentinel.release();
+  } catch (_) {
+    // ignore
+  }
+  wakeLockSentinel = null;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && apiConfig.keepScreenOn) {
+    requestWakeLock();
+  }
+});
+
+// ================= API LIVE DATA (Weather / Custom URL) =================
+function syncApiUI() {
+  const isWeather = apiConfig.mode === "weather";
+
+  els.apiModeWeatherBtn.classList.toggle("active", isWeather);
+  els.apiModeWeatherBtn.setAttribute("aria-pressed", String(isWeather));
+
+  els.apiModeCustomBtn.classList.toggle("active", !isWeather);
+  els.apiModeCustomBtn.setAttribute("aria-pressed", String(!isWeather));
+
+  els.apiWeatherPanel.classList.toggle("hidden", !isWeather);
+  els.apiCustomPanel.classList.toggle("hidden", isWeather);
+
+  els.apiCityInput.value = apiConfig.city;
+  els.apiLabelInput.value = apiConfig.label;
+  els.apiIncTemp.checked = apiConfig.incTemp;
+  els.apiIncHum.checked = apiConfig.incHum;
+  els.apiIncWind.checked = apiConfig.incWind;
+  els.apiIncCond.checked = apiConfig.incCond;
+  els.apiLatInput.value = apiConfig.lat;
+  els.apiLonInput.value = apiConfig.lon;
+
+  els.apiUrlInput.value = apiConfig.customUrl;
+  els.apiJsonPathInput.value = apiConfig.jsonPath;
+  els.apiPrefixInput.value = apiConfig.prefix;
+  els.apiSuffixInput.value = apiConfig.suffix;
+
+  els.apiIntervalSelect.value = String(apiConfig.intervalSec);
+  els.apiWakeLockToggle.checked = apiConfig.keepScreenOn;
+}
+
+function readApiInputsIntoConfig() {
+  apiConfig.city = els.apiCityInput.value.trim();
+  apiConfig.label = els.apiLabelInput.value.trim();
+  apiConfig.incTemp = els.apiIncTemp.checked;
+  apiConfig.incHum = els.apiIncHum.checked;
+  apiConfig.incWind = els.apiIncWind.checked;
+  apiConfig.incCond = els.apiIncCond.checked;
+  apiConfig.lat = els.apiLatInput.value.trim();
+  apiConfig.lon = els.apiLonInput.value.trim();
+
+  apiConfig.customUrl = els.apiUrlInput.value.trim();
+  apiConfig.jsonPath = els.apiJsonPathInput.value.trim();
+  apiConfig.prefix = els.apiPrefixInput.value;
+  apiConfig.suffix = els.apiSuffixInput.value;
+
+  apiConfig.intervalSec = Number(els.apiIntervalSelect.value) || 0;
+  apiConfig.keepScreenOn = els.apiWakeLockToggle.checked;
+  saveApiConfig();
+}
+
+async function resolveCityCoordinates(city, fallbackLatStr, fallbackLonStr) {
+  const fbLat = Number(fallbackLatStr);
+  const fbLon = Number(fallbackLonStr);
+  const hasFallback = Number.isFinite(fbLat) && Number.isFinite(fbLon);
+
+  if (!city) {
+    if (hasFallback) {
+      return { lat: fbLat, lon: fbLon, place: "Custom Coords", usedFallback: false };
+    }
+    throw new Error("City name ya manual Latitude/Longitude likhein.");
+  }
+
+  const key = city.toLowerCase();
+  if (geocodeCache.has(key)) {
+    return geocodeCache.get(key);
+  }
+
+  try {
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`;
+    const res = await fetchWithTimeout(geoUrl, 10000);
+    if (!res.ok) throw new Error(`Geocoding HTTP ${res.status}`);
+    const data = await res.json();
+    const first = Array.isArray(data?.results) ? data.results[0] : null;
+    if (
+      first &&
+      Number.isFinite(Number(first.latitude)) &&
+      Number.isFinite(Number(first.longitude))
+    ) {
+      const resolved = {
+        lat: Number(first.latitude),
+        lon: Number(first.longitude),
+        place: first.name || city,
+        usedFallback: false,
+      };
+      geocodeCache.set(key, resolved);
+      return resolved;
+    }
+  } catch (err) {
+    appendLog(`City lookup fallback (${city}): ${err?.message || err}`, "warn");
+  }
+
+  if (hasFallback) {
+    return { lat: fbLat, lon: fbLon, place: city, usedFallback: true };
+  }
+
+  throw new Error(`"${city}" ke coordinates nahi mile. Manual Lat/Lon enter karein.`);
+}
+
+async function fetchWeatherMessage() {
+  if (
+    !apiConfig.incTemp &&
+    !apiConfig.incHum &&
+    !apiConfig.incWind &&
+    !apiConfig.incCond
+  ) {
+    throw new Error("Kam az kam 1 weather field select karein (Temp, Humidity, Wind, ya Condition).");
+  }
+
+  const coords = await resolveCityCoordinates(
+    apiConfig.city,
+    apiConfig.lat,
+    apiConfig.lon
+  );
+
+  const weatherUrl =
+    `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(coords.lat)}` +
+    `&longitude=${encodeURIComponent(coords.lon)}` +
+    `&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
+
+  const res = await fetchWithTimeout(weatherUrl, 12000);
+  if (!res.ok) {
+    throw new Error(`Weather API error (HTTP ${res.status}).`);
+  }
+
+  const data = await res.json();
+  const cur = data?.current;
+  if (!cur) {
+    throw new Error("Weather response mein 'current' data nahi mila.");
+  }
+
+  const parts = [];
+  if (apiConfig.incTemp && cur.temperature_2m !== undefined) {
+    parts.push(`${Math.round(Number(cur.temperature_2m))}C`);
+  }
+  if (apiConfig.incHum && cur.relative_humidity_2m !== undefined) {
+    parts.push(`HUM ${Math.round(Number(cur.relative_humidity_2m))}%`);
+  }
+  if (apiConfig.incWind && cur.wind_speed_10m !== undefined) {
+    parts.push(`WIND ${Math.round(Number(cur.wind_speed_10m))}KM/H`);
+  }
+  if (apiConfig.incCond && cur.weather_code !== undefined) {
+    const cond = weatherCodeLabel(cur.weather_code);
+    if (cond) parts.push(cond);
+  }
+
+  if (parts.length === 0) {
+    throw new Error("Weather fields empty aaye.");
+  }
+
+  const labelClean = sanitizeText(apiConfig.label).text.trim();
+  const body = labelClean ? `${labelClean}: ${parts.join(" | ")}` : parts.join(" | ");
+  const sanitized = sanitizeText(body);
+
+  const note = coords.usedFallback
+    ? `Weather (Fallback ${coords.lat.toFixed(2)}, ${coords.lon.toFixed(2)})`
+    : `Weather (${coords.place})`;
+
+  return {
+    text: sanitized.text,
+    sourceNote: note,
+    truncated: sanitized.truncated,
+  };
+}
+
+async function fetchCustomApiMessage() {
+  const url = apiConfig.customUrl.trim();
+  if (!url) {
+    throw new Error("Custom API URL box khali hai.");
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch (_) {
+    throw new Error("API URL sahi format mein nahi hai (https://... se shuru karein).");
+  }
+
+  const isLocalHttp =
+    parsedUrl.protocol === "http:" &&
+    (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1");
+  if (parsedUrl.protocol !== "https:" && !isLocalHttp) {
+    throw new Error("Vercel HTTPS page par sirf https:// API URLs chalte hain.");
+  }
+
+  const res = await fetchWithTimeout(url, 12000);
+  if (!res.ok) {
+    throw new Error(`API HTTP ${res.status} error.`);
+  }
+
+  const contentType = (res.headers.get("content-type") || "").toLowerCase();
+  const rawText = (await res.text()).trim();
+  if (!rawText) {
+    throw new Error("API ne khali response diya.");
+  }
+
+  let extracted = rawText;
+  const looksJson =
+    contentType.includes("application/json") ||
+    rawText.startsWith("{") ||
+    rawText.startsWith("[");
+
+  if (looksJson) {
+    let jsonData = null;
+    try {
+      jsonData = JSON.parse(rawText);
+    } catch (_) {
+      jsonData = null;
+    }
+    if (jsonData !== null) {
+      if (apiConfig.jsonPath) {
+        const found = getByJsonPath(jsonData, apiConfig.jsonPath);
+        if (found === undefined) {
+          throw new Error(`JSON path "${apiConfig.jsonPath}" response mein nahi mila.`);
+        }
+        extracted = formatExtractedValue(found);
+      } else {
+        extracted = formatExtractedValue(jsonData);
+      }
+    }
+  }
+
+  const combined = `${apiConfig.prefix}${extracted}${apiConfig.suffix}`.trim();
+  const sanitized = sanitizeText(combined);
+  if (!sanitized.text) {
+    throw new Error("Extracted data empty ya non-ASCII tha.");
+  }
+
+  return {
+    text: sanitized.text,
+    sourceNote: `Custom API (${parsedUrl.hostname})`,
+    truncated: sanitized.truncated,
+  };
+}
+
+function stopApiAutoRefresh(silent = false) {
+  if (apiTimerId !== null) {
+    clearInterval(apiTimerId);
+    apiTimerId = null;
+  }
+  els.apiStopAutoBtn.disabled = true;
+  if (!silent) {
+    setApiPill("Stopped", "idle");
+    appendLog("API auto-refresh rok diya gaya.", "info");
+    showBanner("API auto-refresh band kar diya gaya.", "info");
+  }
+}
+
+function startApiAutoRefreshIfNeeded() {
+  if (apiTimerId !== null) {
+    clearInterval(apiTimerId);
+    apiTimerId = null;
+  }
+
+  if (apiConfig.intervalSec > 0) {
+    apiTimerId = setInterval(() => {
+      runApiFetchAndSend(true);
+    }, apiConfig.intervalSec * 1000);
+    els.apiStopAutoBtn.disabled = false;
+  } else {
+    els.apiStopAutoBtn.disabled = true;
+  }
+}
+
+async function runApiFetchAndSend(isAuto = false) {
+  if (apiBusy) return;
+  apiBusy = true;
+
+  readApiInputsIntoConfig();
+  els.apiFetchBtn.disabled = true;
+  setApiPill("Fetching...", "warn");
+
+  try {
+    const result =
+      apiConfig.mode === "weather"
+        ? await fetchWeatherMessage()
+        : await fetchCustomApiMessage();
+
+    activeText = result.text;
+    isCleared = !result.text;
+
+    const metrics = sim.showText(result.text, displayOptions);
+    updateMetricsUI(metrics);
+    setSimPill(result.text ? "Running" : "Idle", Boolean(result.text));
+
+    const modeFrame = formatModeLine(displayOptions);
+    const textFrame = formatLine("L", result.text);
+    renderFramePreview(textFrame, modeFrame);
+
+    const timeStr = new Date().toTimeString().slice(0, 8);
+    const truncNote = result.truncated ? " [98 char limit]" : "";
+    const autoNote =
+      apiConfig.intervalSec > 0 ? ` • Auto: ${apiConfig.intervalSec}s` : "";
+
+    if (ble.connected) {
+      await ble.sendLine(modeFrame);
+      await delay(40);
+      await ble.sendLine(textFrame);
+      setApiPill(apiConfig.intervalSec > 0 ? "Auto On" : "Synced", "running");
+      els.apiResultBox.textContent = `[${timeStr}] ${result.sourceNote} → Sent: "${result.text}"${truncNote}${autoNote}`;
+      if (!isAuto) {
+        showBanner(`API data board par bhej diya: "${result.text}"`, "ok");
+      }
+    } else {
+      setApiPill(apiConfig.intervalSec > 0 ? "Auto (Sim)" : "Preview", "running");
+      els.apiResultBox.textContent = `[${timeStr}] ${result.sourceNote} → Preview: "${result.text}"${truncNote}${autoNote} (Board par bhejne ke liye Connect karein)`;
+      if (!isAuto) {
+        showBanner(`API data fetched (simulator): "${result.text}"`, "info");
+      }
+    }
+
+    appendLog(`API ← ${result.sourceNote}: ${result.text}`, "rx");
+    if (!isAuto) {
+      startApiAutoRefreshIfNeeded();
+    }
+  } catch (err) {
+    let msg = err?.message || "API fetch fail ho gayi.";
+    if (err?.name === "AbortError") {
+      msg = "API request timeout ho gayi (12s). Internet check karein.";
+    } else if (err?.name === "TypeError" && /fetch/i.test(msg)) {
+      msg = "Fetch block ho gayi (CORS issue, offline, ya galat URL).";
+    }
+    setApiPill("Error", "error");
+    els.apiResultBox.textContent = `Error: ${msg}`;
+    appendLog(`API Error: ${msg}`, "error");
+    if (!isAuto) {
+      showBanner(`API Error: ${msg}`, "error");
+    }
+  } finally {
+    apiBusy = false;
+    els.apiFetchBtn.disabled = false;
+  }
+}
+
 // Load saved optional custom Service UUID
 try {
   const saved = localStorage.getItem(STORAGE_UUID_KEY);
@@ -773,7 +1325,7 @@ els.customServiceInput.addEventListener("input", () => {
   }
 });
 
-// Event Listeners
+// Display Option Listeners
 els.dirRtlBtn.addEventListener("click", () => {
   applyDisplayOptionChange({ direction: "R" });
 });
@@ -792,6 +1344,60 @@ els.forceScrollToggle.addEventListener("change", () => {
 
 els.addBoxBtn.addEventListener("click", addBox);
 
+// API Listeners
+els.apiModeWeatherBtn.addEventListener("click", () => {
+  apiConfig.mode = "weather";
+  saveApiConfig();
+  syncApiUI();
+});
+
+els.apiModeCustomBtn.addEventListener("click", () => {
+  apiConfig.mode = "custom";
+  saveApiConfig();
+  syncApiUI();
+});
+
+[
+  els.apiCityInput,
+  els.apiLabelInput,
+  els.apiLatInput,
+  els.apiLonInput,
+  els.apiUrlInput,
+  els.apiJsonPathInput,
+  els.apiPrefixInput,
+  els.apiSuffixInput,
+].forEach((inputEl) => {
+  inputEl.addEventListener("input", readApiInputsIntoConfig);
+});
+
+[els.apiIncTemp, els.apiIncHum, els.apiIncWind, els.apiIncCond].forEach((cb) => {
+  cb.addEventListener("change", readApiInputsIntoConfig);
+});
+
+els.apiIntervalSelect.addEventListener("change", () => {
+  readApiInputsIntoConfig();
+  if (apiConfig.intervalSec === 0 && apiTimerId !== null) {
+    stopApiAutoRefresh(false);
+  } else if (apiTimerId !== null) {
+    startApiAutoRefreshIfNeeded();
+    setApiPill("Auto On", "running");
+    showBanner(`Auto-refresh update ho gaya: har ${apiConfig.intervalSec}s.`, "info");
+  }
+});
+
+els.apiWakeLockToggle.addEventListener("change", async () => {
+  readApiInputsIntoConfig();
+  if (apiConfig.keepScreenOn) {
+    await requestWakeLock();
+  } else {
+    await releaseWakeLock();
+  }
+});
+
+els.apiFetchBtn.addEventListener("click", () => runApiFetchAndSend(false));
+els.apiStopAutoBtn.addEventListener("click", () => stopApiAutoRefresh(false));
+
+// Bluetooth & Run / Stop Listeners
 els.connectBtn.addEventListener("click", async () => {
   if (ble.connected) {
     ble.disconnect();
@@ -803,7 +1409,7 @@ els.connectBtn.addEventListener("click", async () => {
     const customUuid = els.customServiceInput.value.trim();
     const info = await ble.connect(customUuid);
     showBanner(
-      `Connected to ${info.deviceName || "BLE Device"}! Ab Run Selected dabayein.`,
+      `Connected to ${info.deviceName || "BLE Device"}! Ab Run Selected ya Fetch & Send dabayein.`,
       "ok"
     );
   } catch (err) {
@@ -876,6 +1482,12 @@ els.runBtn.addEventListener("click", async () => {
 });
 
 els.stopBtn.addEventListener("click", async () => {
+  const hadAuto = apiTimerId !== null;
+  if (hadAuto) {
+    stopApiAutoRefresh(true);
+    setApiPill("Stopped", "idle");
+  }
+
   activeText = "";
   isCleared = true;
 
@@ -887,14 +1499,24 @@ els.stopBtn.addEventListener("click", async () => {
   renderFramePreview(frame);
 
   if (!ble.connected) {
-    showBanner("Simulator clear ho gaya (saved boxes mehfooz hain).", "info");
+    showBanner(
+      hadAuto
+        ? "Simulator clear ho gaya aur API auto-refresh band ho gaya."
+        : "Simulator clear ho gaya (saved boxes mehfooz hain).",
+      "info"
+    );
     return;
   }
 
   try {
     els.stopBtn.disabled = true;
     await ble.sendLine(frame);
-    showBanner("Board clear command bhej diya (L:\\n). Saved boxes mehfooz hain.", "ok");
+    showBanner(
+      hadAuto
+        ? "Board clear ho gaya (L:\\n) aur API auto-refresh band ho gaya."
+        : "Board clear command bhej diya (L:\\n). Saved boxes mehfooz hain.",
+      "ok"
+    );
   } catch (err) {
     const msg = err?.message || "Clear send failed.";
     appendLog(`TX Error: ${msg}`, "error");
@@ -911,6 +1533,7 @@ els.clearLogBtn.addEventListener("click", () => {
 
 // Initial Startup
 syncOptionsUI();
+syncApiUI();
 renderBoxesList();
 
 const startupBox = getSelectedBox();
