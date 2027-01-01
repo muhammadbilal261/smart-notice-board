@@ -968,3 +968,65 @@ body {
 }
 
 .log-ok {
+  color: #4ade80;
+}
+
+.log-warn {
+  color: #fde047;
+}
+
+.log-error {
+  color: #f87171;
+}
+
+.log-tx {
+  color: #93c5fd;
+}
+
+.log-rx {
+  color: #d8b4fe;
+}
+
+.footer {
+  text-align: center;
+  font-size: 0.78rem;
+  color: var(--muted);
+  padding-top: 2px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+@media (max-width: 440px) {
+  .topbar-left {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .toggle-grid,
+  .field-grid,
+  .api-refresh-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 380px) {
+  .welcome-card {
+    padding: 20px 15px;
+  }
+
+  .welcome-side-btn {
+    width: 48px;
+  }
+
+  .meta-grid,
+  .seg-row {
+    grid-template-columns: 1fr;
+  }
+
+  .btn-row {
+    flex-direction: column;
+  }
+}
