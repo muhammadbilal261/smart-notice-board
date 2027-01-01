@@ -4,14 +4,72 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Smart Notice Board</title>
-  <link rel="stylesheet" href="./css/styles.css?v=4" />
+  <link rel="stylesheet" href="./css/styles.css?v=5" />
 </head>
 <body>
-  <main class="app">
+  <!-- ================= WELCOME / LANDING SCREEN ================= -->
+  <section id="welcomeView" class="welcome-screen" aria-label="Welcome Screen">
+    <div class="welcome-layout">
+      <div class="welcome-card">
+        <div class="welcome-badge">
+          <span class="led-dot"></span>
+          <span>128×16 LED Matrix System</span>
+        </div>
+
+        <p class="welcome-kicker">Welcome to</p>
+        <h1 class="welcome-title">&ldquo;Smart Notice Board&rdquo;</h1>
+
+        <div class="welcome-divider"></div>
+
+        <div class="team-section">
+          <p class="team-heading">Created by Group 1</p>
+
+          <ul class="team-list">
+            <li class="team-row">
+              <span class="team-name">Muhammad Bilal</span>
+              <span class="team-roll">2024-EE-261</span>
+            </li>
+            <li class="team-row">
+              <span class="team-name">Zia-Ullah Chahal</span>
+              <span class="team-roll">2024-EE-265</span>
+            </li>
+            <li class="team-row">
+              <span class="team-name">Muhammad Abdullah</span>
+              <span class="team-roll">2024-EE-274</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <button
+        id="openAppBtn"
+        type="button"
+        class="welcome-side-btn"
+        aria-label="Open Notice Board Control Panel"
+      >
+        <span class="side-btn-arrow" aria-hidden="true">›</span>
+        <span class="side-btn-label">Open Panel</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- ================= MAIN CONTROL DASHBOARD ================= -->
+  <main id="dashboardView" class="app hidden">
     <header class="topbar">
-      <div>
-        <h1>Smart Notice Board</h1>
-        <p id="modeSubtitle" class="subtitle">Simulator Mode (Disconnected)</p>
+      <div class="topbar-left">
+        <button
+          id="backHomeBtn"
+          type="button"
+          class="btn-home"
+          title="Back to Welcome Screen"
+          aria-label="Back to Welcome Screen"
+        >
+          ‹ Home
+        </button>
+        <div>
+          <h1>Smart Notice Board</h1>
+          <p id="modeSubtitle" class="subtitle">Simulator Mode (Disconnected)</p>
+        </div>
       </div>
       <button id="connectBtn" type="button" class="btn btn-connect">Connect</button>
     </header>
@@ -112,7 +170,7 @@
       <div id="boxesList" class="boxes-list"></div>
 
       <p class="helper-text">
-        Saare boxes phone mein khud save rehte hain. Jis box ko select karke <strong>Run</strong> dabayenge, wohi chalega. (Sirf English ASCII, max 98 chars.)
+        Saare boxes phone mein khud save rehte hain. Jis box ko select karke <strong>Run Selected</strong> dabayenge, wohi chalega. (Sirf English ASCII, max 98 chars.)
       </p>
 
       <div id="selectedSummary" class="estimate-box">Selected: Box 1</div>
@@ -120,6 +178,201 @@
       <div class="btn-row">
         <button id="runBtn" type="button" class="btn btn-run">Run Selected</button>
         <button id="stopBtn" type="button" class="btn btn-stop">Stop (Clear)</button>
+      </div>
+    </section>
+
+    <!-- ================= NEW: LIVE API DATA BLOCK ================= -->
+    <section class="card">
+      <div class="card-head">
+        <div class="title-with-badge">
+          <h2>API Live Data</h2>
+          <span id="apiStatus" class="pill pill-idle">Idle</span>
+        </div>
+        <span class="meta-label">Weather / URL</span>
+      </div>
+
+      <div class="seg-row">
+        <button
+          id="apiModeWeatherBtn"
+          type="button"
+          class="seg-btn active"
+          data-api-mode="weather"
+          aria-pressed="true"
+        >
+          Weather (Free)
+        </button>
+        <button
+          id="apiModeCustomBtn"
+          type="button"
+          class="seg-btn"
+          data-api-mode="custom"
+          aria-pressed="false"
+        >
+          Custom API URL
+        </button>
+      </div>
+
+      <!-- Weather (Open-Meteo, no API key needed) -->
+      <div id="apiWeatherPanel" class="api-panel">
+        <div class="field-grid">
+          <div class="field-group">
+            <label for="apiCityInput" class="meta-label">City Name</label>
+            <input
+              id="apiCityInput"
+              type="text"
+              class="api-input"
+              placeholder="e.g. Kala Shah Kaku or Lahore"
+              value="Kala Shah Kaku"
+              autocomplete="off"
+            />
+          </div>
+          <div class="field-group">
+            <label for="apiLabelInput" class="meta-label">Board Label (optional)</label>
+            <input
+              id="apiLabelInput"
+              type="text"
+              class="api-input"
+              placeholder="e.g. KSK"
+              value="KSK"
+              maxlength="16"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="check-chips">
+          <label class="chip-check" for="apiIncTemp">
+            <input id="apiIncTemp" type="checkbox" checked />
+            <span>Temp (°C)</span>
+          </label>
+          <label class="chip-check" for="apiIncHum">
+            <input id="apiIncHum" type="checkbox" checked />
+            <span>Humidity (%)</span>
+          </label>
+          <label class="chip-check" for="apiIncWind">
+            <input id="apiIncWind" type="checkbox" checked />
+            <span>Wind (km/h)</span>
+          </label>
+          <label class="chip-check" for="apiIncCond">
+            <input id="apiIncCond" type="checkbox" checked />
+            <span>Condition</span>
+          </label>
+        </div>
+
+        <details class="uuid-details">
+          <summary>Optional: Manual Coordinates (Lat / Lon)</summary>
+          <div class="uuid-body">
+            <div class="field-grid">
+              <div class="field-group">
+                <label for="apiLatInput" class="meta-label">Latitude</label>
+                <input
+                  id="apiLatInput"
+                  type="text"
+                  class="api-input"
+                  placeholder="31.74"
+                  value="31.74"
+                  inputmode="decimal"
+                />
+              </div>
+              <div class="field-group">
+                <label for="apiLonInput" class="meta-label">Longitude</label>
+                <input
+                  id="apiLonInput"
+                  type="text"
+                  class="api-input"
+                  placeholder="74.25"
+                  value="74.25"
+                  inputmode="decimal"
+                />
+              </div>
+            </div>
+            <p class="helper-text">
+              City name se coordinates khud dhoondh liye jayenge. Agar lookup fail ho to yeh fallback coordinates use honge.
+            </p>
+          </div>
+        </details>
+      </div>
+
+      <!-- Custom HTTPS API URL -->
+      <div id="apiCustomPanel" class="api-panel hidden">
+        <div class="field-group">
+          <label for="apiUrlInput" class="meta-label">HTTPS API URL (CORS enabled)</label>
+          <input
+            id="apiUrlInput"
+            type="url"
+            class="api-input"
+            placeholder="https://api.open-meteo.com/v1/forecast?latitude=31.74&longitude=74.25&current=temperature_2m"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </div>
+
+        <div class="field-group">
+          <label for="apiJsonPathInput" class="meta-label">JSON Field Path (optional, plain text ke liye khali chhor dein)</label>
+          <input
+            id="apiJsonPathInput"
+            type="text"
+            class="api-input"
+            placeholder="Example: current.temperature_2m  ya  feeds.0.field1"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </div>
+
+        <div class="field-grid">
+          <div class="field-group">
+            <label for="apiPrefixInput" class="meta-label">Prefix (optional)</label>
+            <input
+              id="apiPrefixInput"
+              type="text"
+              class="api-input"
+              placeholder="e.g. TEMP "
+              autocomplete="off"
+            />
+          </div>
+          <div class="field-group">
+            <label for="apiSuffixInput" class="meta-label">Suffix (optional)</label>
+            <input
+              id="apiSuffixInput"
+              type="text"
+              class="api-input"
+              placeholder="e.g. C"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div class="api-refresh-row">
+        <div class="field-group">
+          <label for="apiIntervalSelect" class="meta-label">Auto-Refresh</label>
+          <select id="apiIntervalSelect" class="api-select">
+            <option value="0">Off (Manual)</option>
+            <option value="30">Every 30 sec</option>
+            <option value="60">Every 1 min</option>
+            <option value="300">Every 5 min</option>
+            <option value="600">Every 10 min</option>
+          </select>
+        </div>
+
+        <label class="toggle-card wake-card" for="apiWakeLockToggle">
+          <input id="apiWakeLockToggle" type="checkbox" />
+          <div class="toggle-text">
+            <strong>Keep Screen On</strong>
+            <span>Auto-fetch ke liye</span>
+          </div>
+        </label>
+      </div>
+
+      <div id="apiResultBox" class="estimate-box">
+        Abhi koi API fetch nahi hui. Weather ya Custom URL select karke <strong>Fetch &amp; Send</strong> dabayein.
+      </div>
+
+      <div class="btn-row">
+        <button id="apiFetchBtn" type="button" class="btn btn-api">Fetch &amp; Send</button>
+        <button id="apiStopAutoBtn" type="button" class="btn btn-stop" disabled>Stop Auto</button>
       </div>
     </section>
 
@@ -160,10 +413,10 @@
     </section>
 
     <footer class="footer">
-      Step 3 • Custom Scroll, 1s Blink &amp; Unlimited Saved Notices
+      Smart Notice Board • Group 1 (EE-261, EE-265, EE-274)
     </footer>
   </main>
 
-  <script type="module" src="./js/app.js?v=4"></script>
+  <script type="module" src="./js/app.js?v=5"></script>
 </body>
 </html>
