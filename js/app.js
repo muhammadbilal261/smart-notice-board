@@ -3,12 +3,15 @@ import {
   BOARD_HEIGHT,
   MAX_TEXT_LENGTH,
   SCROLL_STEP_MS,
-  SCROLL_DIRECTION,
+  BLINK_INTERVAL_MS,
+  DEFAULT_DISPLAY_OPTIONS,
   sanitizeText,
+  normalizeDisplayOptions,
   getDisplayMetrics,
   formatLine,
-} from "./protocol.js?v=3";
-import { BleManager, shortUuid } from "./bluetooth.js?v=3";
+  formatModeLine,
+} from "./protocol.js?v=4";
+import { BleManager, shortUuid } from "./bluetooth.js?v=4";
 
 // Standard 5x7 ASCII font (column-major, 5 bytes/char, bit 0 = top, bit 6 = bottom).
 // Lowercase a-z automatically maps to uppercase A-Z.
@@ -84,6 +87,14 @@ const FONT_5X7 = {
   "~": [0x08, 0x04, 0x08, 0x10, 0x08],
 };
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createBoxId() {
+  return `box_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
 class LedMatrix {
   constructor(canvas) {
     this.canvas = canvas;
@@ -96,9 +107,10 @@ class LedMatrix {
 
     this.buffer = new Uint8Array(BOARD_WIDTH * BOARD_HEIGHT);
     this.text = "";
-    this.metrics = getDisplayMetrics("");
+    this.options = { ...DEFAULT_DISPLAY_OPTIONS };
+    this.metrics = getDisplayMetrics("", this.options);
     this.rafId = null;
-    this.scrollStartMs = 0;
+    this.animStartMs = 0;
 
     this.renderBuffer();
   }
@@ -189,10 +201,11 @@ class LedMatrix {
     }
   }
 
-  showText(text) {
+  showText(text, options = {}) {
     this.stopAnimation();
     this.text = text;
-    this.metrics = getDisplayMetrics(text);
+    this.options = normalizeDisplayOptions(options);
+    this.metrics = getDisplayMetrics(text, this.options);
     this.clearBuffer();
 
     if (!text) {
@@ -200,43 +213,77 @@ class LedMatrix {
       return this.metrics;
     }
 
-    const { mode, scale, textWidth } = this.metrics;
+    const { mode, scale, textWidth, direction, blink } = this.metrics;
     const textHeight = 7 * scale;
     const startY = Math.floor((BOARD_HEIGHT - textHeight) / 2);
 
+    // Steady text (with or without 1-second blink)
     if (mode === "scale1" || mode === "scale2") {
       const startX = Math.floor((BOARD_WIDTH - textWidth) / 2);
       this.drawTextToBuffer(text, startX, startY, scale);
       this.renderBuffer();
+
+      if (!blink) {
+        return this.metrics;
+      }
+
+      let lastVisible = true;
+      this.animStartMs = performance.now();
+
+      const blinkFrame = (now) => {
+        const elapsed = now - this.animStartMs;
+        const isVisible = Math.floor(elapsed / BLINK_INTERVAL_MS) % 2 === 0;
+        if (isVisible !== lastVisible) {
+          lastVisible = isVisible;
+          this.clearBuffer();
+          if (isVisible) {
+            this.drawTextToBuffer(this.text, startX, startY, scale);
+          }
+          this.renderBuffer();
+        }
+        this.rafId = requestAnimationFrame(blinkFrame);
+      };
+
+      this.rafId = requestAnimationFrame(blinkFrame);
       return this.metrics;
     }
 
-    // Scroll mode (repeat continuously)
+    // Scrolling text (direction R->L or L->R, optional 1-second blink)
     const totalSteps = BOARD_WIDTH + textWidth;
-    this.scrollStartMs = performance.now();
+    this.animStartMs = performance.now();
 
-    const stepFrame = (now) => {
-      const elapsed = now - this.scrollStartMs;
+    const scrollFrame = (now) => {
+      const elapsed = now - this.animStartMs;
       const offset = Math.floor(elapsed / SCROLL_STEP_MS) % totalSteps;
       const startX =
-        SCROLL_DIRECTION === -1
-          ? BOARD_WIDTH - offset
-          : -textWidth + offset;
+        direction === "L"
+          ? -textWidth + offset
+          : BOARD_WIDTH - offset;
+      const isVisible =
+        !blink || Math.floor(elapsed / BLINK_INTERVAL_MS) % 2 === 0;
 
       this.clearBuffer();
-      this.drawTextToBuffer(this.text, startX, startY, scale);
+      if (isVisible) {
+        this.drawTextToBuffer(this.text, startX, startY, scale);
+      }
       this.renderBuffer();
-      this.rafId = requestAnimationFrame(stepFrame);
+      this.rafId = requestAnimationFrame(scrollFrame);
     };
 
-    this.rafId = requestAnimationFrame(stepFrame);
+    this.rafId = requestAnimationFrame(scrollFrame);
     return this.metrics;
   }
 
   clear() {
-    return this.showText("");
+    return this.showText("", this.options);
   }
 }
+
+// Storage Keys
+const STORAGE_UUID_KEY = "snb_custom_service_uuid";
+const STORAGE_BOXES_KEY = "snb_saved_boxes_v1";
+const STORAGE_OPTIONS_KEY = "snb_display_options_v1";
+const MAX_LOG_LINES = 80;
 
 // DOM Elements
 const els = {
@@ -249,10 +296,14 @@ const els = {
   metaWidth: document.getElementById("metaWidth"),
   metaScrollTime: document.getElementById("metaScrollTime"),
   framePreview: document.getElementById("framePreview"),
-  textInput: document.getElementById("textInput"),
-  charCounter: document.getElementById("charCounter"),
-  sanitizeWarn: document.getElementById("sanitizeWarn"),
-  liveEstimate: document.getElementById("liveEstimate"),
+  dirRtlBtn: document.getElementById("dirRtlBtn"),
+  dirLtrBtn: document.getElementById("dirLtrBtn"),
+  blinkToggle: document.getElementById("blinkToggle"),
+  forceScrollToggle: document.getElementById("forceScrollToggle"),
+  boxCount: document.getElementById("boxCount"),
+  addBoxBtn: document.getElementById("addBoxBtn"),
+  boxesList: document.getElementById("boxesList"),
+  selectedSummary: document.getElementById("selectedSummary"),
   runBtn: document.getElementById("runBtn"),
   stopBtn: document.getElementById("stopBtn"),
   bleState: document.getElementById("bleState"),
@@ -262,9 +313,83 @@ const els = {
   bleLog: document.getElementById("bleLog"),
 };
 
-const STORAGE_UUID_KEY = "snb_custom_service_uuid";
-const MAX_LOG_LINES = 80;
+// App State
+function loadDisplayOptions() {
+  try {
+    const raw = localStorage.getItem(STORAGE_OPTIONS_KEY);
+    if (!raw) return { ...DEFAULT_DISPLAY_OPTIONS };
+    return normalizeDisplayOptions(JSON.parse(raw));
+  } catch (_) {
+    return { ...DEFAULT_DISPLAY_OPTIONS };
+  }
+}
+
+function saveDisplayOptions() {
+  try {
+    localStorage.setItem(STORAGE_OPTIONS_KEY, JSON.stringify(displayOptions));
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+function loadSavedBoxesState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_BOXES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.boxes) && parsed.boxes.length > 0) {
+        const boxes = parsed.boxes.map((b) => ({
+          id: typeof b?.id === "string" && b.id ? b.id : createBoxId(),
+          text: typeof b?.text === "string" ? b.text : "",
+        }));
+        const hasSelected = boxes.some((b) => b.id === parsed.selectedId);
+        return {
+          boxes,
+          selectedId: hasSelected ? parsed.selectedId : boxes[0].id,
+        };
+      }
+    }
+  } catch (_) {
+    // ignore storage errors
+  }
+
+  const firstId = createBoxId();
+  return {
+    boxes: [{ id: firstId, text: "HELLO" }],
+    selectedId: firstId,
+  };
+}
+
+function saveBoxesState() {
+  try {
+    localStorage.setItem(
+      STORAGE_BOXES_KEY,
+      JSON.stringify({ boxes, selectedId })
+    );
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+let displayOptions = loadDisplayOptions();
+const initialBoxesState = loadSavedBoxesState();
+let boxes = initialBoxesState.boxes;
+let selectedId = initialBoxesState.selectedId;
+let activeText = "";
+let isCleared = false;
+
+const boxRefs = new Map(); // id -> DOM refs for fast in-place updates
 const sim = new LedMatrix(els.ledCanvas);
+
+// Helpers
+function getSelectedIndex() {
+  const idx = boxes.findIndex((b) => b.id === selectedId);
+  return idx >= 0 ? idx : 0;
+}
+
+function getSelectedBox() {
+  return boxes[getSelectedIndex()];
+}
 
 function showBanner(message, type = "info") {
   els.noticeBanner.textContent = message;
@@ -304,57 +429,293 @@ function formatScrollTime(metrics) {
   return "Steady";
 }
 
-function renderFrameText(line) {
-  els.framePreview.textContent = line.replace(/\n/g, "\\n");
-}
-
 function updateMetricsUI(metrics) {
   els.metaMode.textContent = metrics.label;
   els.metaWidth.textContent = `${metrics.textWidth} px`;
   els.metaScrollTime.textContent = formatScrollTime(metrics);
 }
 
-function updateLiveInputUI() {
-  const result = sanitizeText(els.textInput.value);
+function renderFramePreview(textFrame, modeFrame = null) {
+  const safeText = textFrame.replace(/\n/g, "\\n");
+  if (modeFrame) {
+    const safeMode = modeFrame.replace(/\n/g, "\\n");
+    els.framePreview.textContent = `${safeMode} → ${safeText}`;
+  } else {
+    els.framePreview.textContent = safeText;
+  }
+}
+
+function updateSelectedPreviewInfo() {
+  const idx = getSelectedIndex();
+  const box = boxes[idx];
+  const result = sanitizeText(box.text);
+  const m = getDisplayMetrics(result.text, displayOptions);
+
+  if (m.mode === "empty") {
+    els.selectedSummary.textContent = `Selected: Box ${idx + 1} • Empty (board clear hoga)`;
+  } else if (m.mode === "scroll") {
+    els.selectedSummary.textContent = `Selected: Box ${idx + 1} • ${m.label} • ${m.textWidth} px • ${(m.minDurationMs / 1000).toFixed(2)} s`;
+  } else {
+    els.selectedSummary.textContent = `Selected: Box ${idx + 1} • ${m.label} • ${m.textWidth} px`;
+  }
+
+  renderFramePreview(
+    formatLine("L", result.text),
+    formatModeLine(displayOptions)
+  );
+}
+
+function updateBoxCountBadge() {
+  const n = boxes.length;
+  els.boxCount.textContent = n === 1 ? "1 box" : `${n} boxes`;
+}
+
+function syncOptionsUI() {
+  const isRtl = displayOptions.direction === "R";
+  els.dirRtlBtn.classList.toggle("active", isRtl);
+  els.dirRtlBtn.setAttribute("aria-pressed", String(isRtl));
+
+  els.dirLtrBtn.classList.toggle("active", !isRtl);
+  els.dirLtrBtn.setAttribute("aria-pressed", String(!isRtl));
+
+  els.blinkToggle.checked = displayOptions.blink;
+  els.forceScrollToggle.checked = displayOptions.forceScroll;
+}
+
+function updateSingleBoxStats(box) {
+  const refs = boxRefs.get(box.id);
+  if (!refs) return;
+
+  const result = sanitizeText(box.text);
   const len = result.text.length;
 
-  els.charCounter.textContent = `${len} / ${MAX_TEXT_LENGTH}`;
-  els.charCounter.className = "char-counter";
+  refs.counter.textContent = `${len} / ${MAX_TEXT_LENGTH}`;
+  refs.counter.className = "char-counter";
   if (result.truncated || len >= MAX_TEXT_LENGTH) {
-    els.charCounter.classList.add("limit");
+    refs.counter.classList.add("limit");
   } else if (len >= 85) {
-    els.charCounter.classList.add("warn");
+    refs.counter.classList.add("warn");
   }
 
   const warnings = [];
   if (result.removedCount > 0) {
     warnings.push(
-      `${result.removedCount} non-ASCII character(s) (emoji/symbol) Run par hat jayenge.`
+      `${result.removedCount} non-ASCII char(s) Run par hat jayenge.`
     );
   }
   if (result.truncated) {
-    warnings.push(
-      `Text ${MAX_TEXT_LENGTH} characters se lamba hai — Run par trim ho jayega.`
-    );
+    warnings.push(`Max ${MAX_TEXT_LENGTH} chars — Run par trim hoga.`);
   }
 
   if (warnings.length > 0) {
-    els.sanitizeWarn.textContent = warnings.join(" ");
-    els.sanitizeWarn.classList.remove("hidden");
+    refs.warn.textContent = warnings.join(" ");
+    refs.warn.classList.remove("hidden");
   } else {
-    els.sanitizeWarn.classList.add("hidden");
+    refs.warn.classList.add("hidden");
   }
 
-  const m = getDisplayMetrics(result.text);
-  if (m.mode === "scroll") {
-    els.liveEstimate.textContent = `Preview: ${m.label} • ${m.textWidth} px • ${(m.minDurationMs / 1000).toFixed(2)} s`;
-  } else if (m.mode === "empty") {
-    els.liveEstimate.textContent = "Preview: Empty (board clear hoga)";
+  const m = getDisplayMetrics(result.text, displayOptions);
+  if (m.mode === "empty") {
+    refs.meta.textContent = "Preview: Empty";
+  } else if (m.mode === "scroll") {
+    refs.meta.textContent = `Preview: ${m.label} • ${m.textWidth} px • ${(m.minDurationMs / 1000).toFixed(2)} s`;
   } else {
-    els.liveEstimate.textContent = `Preview: ${m.label} • ${m.textWidth} px`;
+    refs.meta.textContent = `Preview: ${m.label} • ${m.textWidth} px`;
   }
 }
 
+function refreshAllBoxStats() {
+  for (const box of boxes) {
+    updateSingleBoxStats(box);
+  }
+  updateSelectedPreviewInfo();
+}
+
+function selectBox(id) {
+  if (selectedId === id) return;
+  if (!boxes.some((b) => b.id === id)) return;
+
+  selectedId = id;
+  saveBoxesState();
+
+  // In-place class/state toggle (mobile keyboard focus bilkul disturb nahi hoga)
+  for (const box of boxes) {
+    const refs = boxRefs.get(box.id);
+    if (!refs) continue;
+    const isSel = box.id === selectedId;
+    refs.item.classList.toggle("selected", isSel);
+    refs.radio.checked = isSel;
+    refs.selectedTag.classList.toggle("hidden", !isSel);
+  }
+
+  updateSelectedPreviewInfo();
+}
+
+function renderBoxesList(focusBoxId = null) {
+  els.boxesList.textContent = "";
+  boxRefs.clear();
+
+  const canRemove = boxes.length > 1;
+
+  boxes.forEach((box, index) => {
+    const isSel = box.id === selectedId;
+
+    const item = document.createElement("div");
+    item.className = isSel ? "notice-box-item selected" : "notice-box-item";
+
+    // Header row
+    const head = document.createElement("div");
+    head.className = "notice-box-head";
+
+    const selectLabel = document.createElement("label");
+    selectLabel.className = "notice-select-label";
+
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "selectedNoticeBox";
+    radio.value = box.id;
+    radio.checked = isSel;
+    radio.addEventListener("change", () => {
+      if (radio.checked) selectBox(box.id);
+    });
+
+    const title = document.createElement("span");
+    title.className = "notice-box-title";
+    title.textContent = `Box ${index + 1}`;
+
+    const selectedTag = document.createElement("span");
+    selectedTag.className = isSel ? "selected-tag" : "selected-tag hidden";
+    selectedTag.textContent = "Selected";
+
+    selectLabel.appendChild(radio);
+    selectLabel.appendChild(title);
+    selectLabel.appendChild(selectedTag);
+
+    const headRight = document.createElement("div");
+    headRight.className = "notice-head-right";
+
+    const counter = document.createElement("span");
+    counter.className = "char-counter";
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn-remove";
+    removeBtn.textContent = "−";
+    removeBtn.title = `Remove Box ${index + 1}`;
+    removeBtn.setAttribute("aria-label", `Remove Box ${index + 1}`);
+    removeBtn.disabled = !canRemove;
+    removeBtn.addEventListener("click", () => removeBox(box.id));
+
+    headRight.appendChild(counter);
+    headRight.appendChild(removeBtn);
+
+    head.appendChild(selectLabel);
+    head.appendChild(headRight);
+
+    // Textarea
+    const textarea = document.createElement("textarea");
+    textarea.className = "notice-textarea";
+    textarea.rows = 2;
+    textarea.placeholder = `Box ${index + 1} ka notice yahan likhein...`;
+    textarea.spellcheck = false;
+    textarea.value = box.text;
+
+    textarea.addEventListener("focus", () => {
+      selectBox(box.id);
+    });
+
+    textarea.addEventListener("input", () => {
+      box.text = textarea.value;
+      saveBoxesState();
+      updateSingleBoxStats(box);
+      if (box.id === selectedId) {
+        updateSelectedPreviewInfo();
+      }
+    });
+
+    // Inline warning + meta
+    const warn = document.createElement("div");
+    warn.className = "notice-warn hidden";
+    warn.setAttribute("role", "alert");
+
+    const meta = document.createElement("div");
+    meta.className = "notice-meta";
+
+    item.appendChild(head);
+    item.appendChild(textarea);
+    item.appendChild(warn);
+    item.appendChild(meta);
+
+    els.boxesList.appendChild(item);
+
+    boxRefs.set(box.id, {
+      item,
+      radio,
+      selectedTag,
+      counter,
+      textarea,
+      warn,
+      meta,
+    });
+
+    updateSingleBoxStats(box);
+  });
+
+  updateBoxCountBadge();
+  updateSelectedPreviewInfo();
+
+  if (focusBoxId) {
+    const refs = boxRefs.get(focusBoxId);
+    if (refs) {
+      refs.item.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      refs.textarea.focus();
+    }
+  }
+}
+
+function addBox() {
+  const newId = createBoxId();
+  boxes.push({ id: newId, text: "" });
+  selectedId = newId;
+  saveBoxesState();
+  renderBoxesList(newId);
+  showBanner(
+    `Box ${boxes.length} add ho gaya aur save hai. Text likh kar Run Selected dabayein.`,
+    "info"
+  );
+}
+
+function removeBox(id) {
+  if (boxes.length <= 1) return;
+  const idx = boxes.findIndex((b) => b.id === id);
+  if (idx < 0) return;
+
+  boxes.splice(idx, 1);
+  if (selectedId === id) {
+    const fallbackIdx = Math.min(idx, boxes.length - 1);
+    selectedId = boxes[fallbackIdx].id;
+  }
+
+  saveBoxesState();
+  renderBoxesList();
+  showBanner("Notice box remove kar diya gaya.", "info");
+}
+
+function applyDisplayOptionChange(partial) {
+  displayOptions = normalizeDisplayOptions({ ...displayOptions, ...partial });
+  saveDisplayOptions();
+  syncOptionsUI();
+  refreshAllBoxStats();
+
+  // Simulator live preview ko foran update karein (agar clear nahi hai)
+  if (!isCleared && activeText) {
+    const metrics = sim.showText(activeText, displayOptions);
+    updateMetricsUI(metrics);
+    setSimPill("Running", true);
+  }
+}
+
+// Bluetooth UI & Manager
 function updateBleUI(info) {
   if (info.state === "connecting") {
     els.connectBtn.textContent = "Connecting...";
@@ -412,6 +773,25 @@ els.customServiceInput.addEventListener("input", () => {
   }
 });
 
+// Event Listeners
+els.dirRtlBtn.addEventListener("click", () => {
+  applyDisplayOptionChange({ direction: "R" });
+});
+
+els.dirLtrBtn.addEventListener("click", () => {
+  applyDisplayOptionChange({ direction: "L" });
+});
+
+els.blinkToggle.addEventListener("change", () => {
+  applyDisplayOptionChange({ blink: els.blinkToggle.checked });
+});
+
+els.forceScrollToggle.addEventListener("change", () => {
+  applyDisplayOptionChange({ forceScroll: els.forceScrollToggle.checked });
+});
+
+els.addBoxBtn.addEventListener("click", addBox);
+
 els.connectBtn.addEventListener("click", async () => {
   if (ble.connected) {
     ble.disconnect();
@@ -422,13 +802,19 @@ els.connectBtn.addEventListener("click", async () => {
   try {
     const customUuid = els.customServiceInput.value.trim();
     const info = await ble.connect(customUuid);
-    showBanner(`Connected to ${info.deviceName || "BLE Device"}! Ab Run dabayein.`, "ok");
+    showBanner(
+      `Connected to ${info.deviceName || "BLE Device"}! Ab Run Selected dabayein.`,
+      "ok"
+    );
   } catch (err) {
     updateBleUI({ state: "disconnected", connected: false });
 
     if (err?.name === "NotFoundError") {
       appendLog("Device picker band ho gaya (koi device select nahi hua).", "warn");
-      showBanner("Device select nahi hua. Dobara Connect dabaa kar apna module chunein.", "info");
+      showBanner(
+        "Device select nahi hua. Dobara Connect dabaa kar apna module chunein.",
+        "info"
+      );
       return;
     }
 
@@ -439,20 +825,33 @@ els.connectBtn.addEventListener("click", async () => {
 });
 
 els.runBtn.addEventListener("click", async () => {
-  const sanitized = sanitizeText(els.textInput.value);
-  els.textInput.value = sanitized.text;
-  updateLiveInputUI();
+  const idx = getSelectedIndex();
+  const box = boxes[idx];
+  const sanitized = sanitizeText(box.text);
 
-  const metrics = sim.showText(sanitized.text);
+  box.text = sanitized.text;
+  saveBoxesState();
+
+  const refs = boxRefs.get(box.id);
+  if (refs && refs.textarea.value !== sanitized.text) {
+    refs.textarea.value = sanitized.text;
+  }
+  updateSingleBoxStats(box);
+
+  activeText = sanitized.text;
+  isCleared = !sanitized.text;
+
+  const metrics = sim.showText(sanitized.text, displayOptions);
   updateMetricsUI(metrics);
   setSimPill(sanitized.text ? "Running" : "Cleared", Boolean(sanitized.text));
 
-  const frame = formatLine("L", sanitized.text);
-  renderFrameText(frame);
+  const modeFrame = formatModeLine(displayOptions);
+  const textFrame = formatLine("L", sanitized.text);
+  renderFramePreview(textFrame, modeFrame);
 
   if (!ble.connected) {
     showBanner(
-      "Simulator chal raha hai. Asli LED board par bhejne ke liye pehle Connect karein.",
+      `Simulator par Box ${idx + 1} chal raha hai. Asli LED board par bhejne ke liye pehle Connect karein.`,
       "info"
     );
     return;
@@ -460,8 +859,13 @@ els.runBtn.addEventListener("click", async () => {
 
   try {
     els.runBtn.disabled = true;
-    await ble.sendLine(frame);
-    showBanner(`Sent to STM32: ${frame.replace(/\n$/, "\\n")}`, "ok");
+    await ble.sendLine(modeFrame);
+    await delay(40);
+    await ble.sendLine(textFrame);
+    showBanner(
+      `Sent Box ${idx + 1}: ${modeFrame.replace(/\n$/, "\\n")} → ${textFrame.replace(/\n$/, "\\n")}`,
+      "ok"
+    );
   } catch (err) {
     const msg = err?.message || "Send failed.";
     appendLog(`TX Error: ${msg}`, "error");
@@ -472,22 +876,25 @@ els.runBtn.addEventListener("click", async () => {
 });
 
 els.stopBtn.addEventListener("click", async () => {
+  activeText = "";
+  isCleared = true;
+
   const metrics = sim.clear();
   updateMetricsUI(metrics);
   setSimPill("Cleared", false);
 
   const frame = formatLine("L", "");
-  renderFrameText(frame);
+  renderFramePreview(frame);
 
   if (!ble.connected) {
-    showBanner("Simulator clear ho gaya (frame L:\\n).", "info");
+    showBanner("Simulator clear ho gaya (saved boxes mehfooz hain).", "info");
     return;
   }
 
   try {
     els.stopBtn.disabled = true;
     await ble.sendLine(frame);
-    showBanner("Board clear command bhej diya (L:\\n).", "ok");
+    showBanner("Board clear command bhej diya (L:\\n). Saved boxes mehfooz hain.", "ok");
   } catch (err) {
     const msg = err?.message || "Clear send failed.";
     appendLog(`TX Error: ${msg}`, "error");
@@ -502,15 +909,18 @@ els.clearLogBtn.addEventListener("click", () => {
   appendLog("Log cleared.", "info");
 });
 
-els.textInput.addEventListener("input", updateLiveInputUI);
+// Initial Startup
+syncOptionsUI();
+renderBoxesList();
 
-// Initial startup
-const initial = sanitizeText(els.textInput.value);
-const initialMetrics = sim.showText(initial.text);
+const startupBox = getSelectedBox();
+const initialSanitized = sanitizeText(startupBox.text);
+activeText = initialSanitized.text;
+isCleared = !initialSanitized.text;
+
+const initialMetrics = sim.showText(initialSanitized.text, displayOptions);
 updateMetricsUI(initialMetrics);
-renderFrameText(formatLine("L", initial.text));
-setSimPill(initial.text ? "Running" : "Idle", Boolean(initial.text));
-updateLiveInputUI();
+setSimPill(initialSanitized.text ? "Running" : "Idle", Boolean(initialSanitized.text));
 
 if (!ble.isSupported()) {
   appendLog("Web Bluetooth API is browser mein available nahi hai.", "warn");
